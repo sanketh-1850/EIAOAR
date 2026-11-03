@@ -1,0 +1,48 @@
+# Week 2 development baseline; final research settings await validation pilots.
+data:
+  name: CIFAR-10
+  root: data
+  validation_size: 5000
+  split_seed: 594
+  image_shape: [3, 32, 32]
+randomness:
+  seed: 0
+  deterministic: true
+model:
+  name: small_cnn_v1
+  input_channels: 3
+  classes: 10
+loader:
+  batch_size: 128
+  workers: 2
+  train_shuffle: true
+  validation_shuffle: false
+  test_shuffle: false
+pixels:
+  crop_padding: 4
+  flip_probability: 0.5
+  dtype: float32
+  minimum: 0
+  maximum: 1
+attack:
+  method: clean
+  norm: linf
+  epsilon: "8/255"
+  alpha: null
+  steps: 0
+  random_start: false
+optimizer:
+  name: sgd
+  momentum: 0.9
+  learning_rate: 0.01
+  l2: 0.0005
+training:
+  epochs: 20
+  lr_milestones: [0.5, 0.75]
+  lr_factor: 0.1
+evaluation:
+  steps: 50
+  alpha: "2/255"
+  monitoring_size: 256
+  validation_starts: 1
+  test_restarts: 3

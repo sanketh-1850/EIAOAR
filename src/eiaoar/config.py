@@ -71,6 +71,12 @@ def load_config(path=DEFAULT_CONFIG):
 
     UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
     values = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=UniqueLoader)
+    return validate_config(values)
+
+
+def validate_config(values):
+    from copy import deepcopy
+    values = deepcopy(values)
     if not isinstance(values, dict) or set(values) != set(FIELDS):
         raise ValueError("Configuration sections must be exactly: " + ", ".join(FIELDS))
     for section, fields in FIELDS.items():
@@ -149,6 +155,22 @@ def load_config(path=DEFAULT_CONFIG):
     if values["optimizer"]["l2"] == 0 and method not in ("fgsm", "pgd7"):
         raise ValueError("No-decay ablations are specified only for fgsm and pgd7")
     return ExperimentConfig(**values)
+
+
+def with_method(config, method, batch_size=None, workers=None):
+    """Derive diagnostics through the same validator used by YAML loading."""
+    contracts = {"clean": (0, None, False), "fgsm": (1, 8/255, False),
+                 "rfgsm": (1, 10/255, True), "pgd7": (7, 2/255, True)}
+    if method not in contracts:
+        raise ValueError(f"Unsupported method: {method}")
+    values = config.resolved()
+    steps, alpha, start = contracts[method]
+    values["attack"].update(method=method, steps=steps, alpha=alpha, random_start=start)
+    if batch_size is not None:
+        values["loader"]["batch_size"] = batch_size
+    if workers is not None:
+        values["loader"]["workers"] = workers
+    return validate_config(values)
 
 
 def require_clean(config):

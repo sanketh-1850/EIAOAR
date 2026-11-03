@@ -101,12 +101,15 @@ def environment():
     return result
 
 
-def provenance(config):
+def provenance(config, purpose="Week 1 diagnostics, not a research training run", run_id=None):
     versions = {name: metadata.version(name) for name in ("eiaoar", "torch", "torchvision", "numpy", "PyYAML")}
-    return {"run_id": uuid.uuid4().hex, "created_utc": datetime.now(timezone.utc).isoformat(),
+    files = sorted((PROJECT_ROOT / "src" / "eiaoar").rglob("*.py"))
+    files += [PROJECT_ROOT / "pyproject.toml", PROJECT_ROOT / "requirements.windows-cu126.lock.txt"]
+    source_hashes = {str(path.relative_to(PROJECT_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    return {"run_id": run_id or uuid.uuid4().hex, "created_utc": datetime.now(timezone.utc).isoformat(),
             "python": sys.version, "interpreter": sys.executable, "versions": versions,
             "config": config.resolved(), "config_hash": digest(config.resolved()), "git": git_info(),
             "seed": config.randomness["seed"], "split_seed": config.data["split_seed"],
             "deterministic": config.randomness["deterministic"],
             "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
-            "purpose": "Week 1 diagnostics, not a research training run"}
+            "source_hashes": source_hashes, "purpose": purpose}

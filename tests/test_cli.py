@@ -9,7 +9,7 @@ from eiaoar.cli import main
 from eiaoar.config import DEFAULT_CONFIG
 
 
-@pytest.mark.parametrize("command", [None, "validate-config", "environment", "prepare-data", "check-data", "smoke", "benchmark", "check-reproducibility"])
+@pytest.mark.parametrize("command", [None, "validate-config", "environment", "prepare-data", "check-data", "smoke", "benchmark", "check-reproducibility", "attack-check", "train-smoke", "train", "validate-clean"])
 def test_help_does_not_import_compute_or_make_files(tmp_path, command):
     code = "from eiaoar.cli import main; import sys; "
     args = ([command] if command else []) + ["--help"]
