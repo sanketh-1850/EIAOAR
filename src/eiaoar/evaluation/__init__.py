@@ -1,4 +1,4 @@
-"""Clean validation only. Strong PGD-50 evaluation remains later work."""
+"""Clean validation; PGD-50 evaluation lives in eiaoar.evaluation.pgd."""
 
 import torch
 from torch.nn import functional as F

@@ -65,11 +65,41 @@ def seed_worker(worker_id):
 
 def resolve_device(requested):
     import torch
+    if requested == "mps":
+        if not torch.backends.mps.is_available():
+            raise RuntimeError("MPS requested but unavailable; requires Apple-silicon PyTorch")
+        return "mps"
     available = torch.cuda.is_available()
     if requested == "cuda" and not available:
         raise RuntimeError("CUDA requested but unavailable; verify the CUDA wheel and NVIDIA driver")
     actual = "cuda" if requested in ("cuda", "auto") and available else "cpu"
     return actual
+
+
+def synchronize(device):
+    import torch
+    kind = getattr(device, "type", device)
+    if kind == "cuda":
+        torch.cuda.synchronize()
+    elif kind == "mps":
+        torch.mps.synchronize()
+
+
+def reset_peak_memory(device):
+    import torch
+    if getattr(device, "type", device) == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+
+
+def peak_memory(device):
+    import torch
+    kind = getattr(device, "type", device)
+    if kind == "cuda":
+        return {"peak_allocated_bytes": torch.cuda.max_memory_allocated(), "peak_reserved_bytes": torch.cuda.max_memory_reserved()}
+    if kind == "mps":
+        # MPS exposes no peak counter; report current driver allocation as a lower bound.
+        return {"peak_allocated_bytes": torch.mps.driver_allocated_memory(), "peak_reserved_bytes": 0}
+    return {"peak_allocated_bytes": 0, "peak_reserved_bytes": 0}
 
 
 def git_info():
