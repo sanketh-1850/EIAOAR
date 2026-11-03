@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eiaoar"
+version = "0.1.0"
+description = "Effect of Inner Attack Optimization on Adversarial Robustness"
+requires-python = ">=3.12,<3.13"
+dependencies = ["torch==2.14.1", "torchvision==0.29.1", "numpy==2.3.5", "PyYAML==6.0.3"]
+
+[project.optional-dependencies]
+dev = ["pytest==8.4.2"]
+
+[project.scripts]
+eiaoar = "eiaoar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not integration and not cuda'"
+markers = ["integration: requires locally prepared CIFAR-10", "cuda: requires CUDA"]

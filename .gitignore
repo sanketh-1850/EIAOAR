@@ -205,6 +205,13 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
+# Generated research data and diagnostic evidence
+/data/
+/runs/
+/artifacts/
+*.pt
+*.pth
+
 # Ruff stuff:
 .ruff_cache/
 
