@@ -23,9 +23,14 @@ class ExperimentConfig:
     optimizer: dict
     training: dict
     evaluation: dict
+    monitoring: dict | None = None
 
     def resolved(self):
-        return asdict(self)
+        values = asdict(self)
+        # Legacy presets omit the section entirely so their configuration hashes are unchanged.
+        if values["monitoring"] is None:
+            del values["monitoring"]
+        return values
 
     @property
     def data_root(self):
@@ -44,6 +49,12 @@ FIELDS = {
     "training": {"epochs", "lr_milestones", "lr_factor"},
     "evaluation": {"steps", "alpha", "monitoring_size", "validation_starts", "test_restarts"},
 }
+OPTIONAL_FIELDS = {
+    "monitoring": {"subset_seed", "start_seed", "batch_size", "validation_workers"},
+}
+MONITORING_PROTOCOL = {"subset_seed": 595, "start_seed": 596, "batch_size": 128, "validation_workers": 0}
+METHOD_CONTRACTS = {"clean": (0, None, False), "fgsm": (1, 8/255, False),
+                    "rfgsm": (1, 10/255, True), "pgd7": (7, 2/255, True)}
 
 
 def number(value, name):
@@ -77,8 +88,18 @@ def load_config(path=DEFAULT_CONFIG):
 def validate_config(values):
     from copy import deepcopy
     values = deepcopy(values)
-    if not isinstance(values, dict) or set(values) != set(FIELDS):
-        raise ValueError("Configuration sections must be exactly: " + ", ".join(FIELDS))
+    if not isinstance(values, dict) or not set(FIELDS) <= set(values) <= set(FIELDS) | set(OPTIONAL_FIELDS):
+        raise ValueError("Configuration sections must be exactly: " + ", ".join(FIELDS)
+                         + " (optional: " + ", ".join(OPTIONAL_FIELDS) + ")")
+    if values.get("monitoring") is not None:
+        monitoring = values["monitoring"]
+        if not isinstance(monitoring, dict) or set(monitoring) != OPTIONAL_FIELDS["monitoring"]:
+            raise ValueError(f"monitoring: required fields are {sorted(OPTIONAL_FIELDS['monitoring'])}; unknown/missing keys rejected")
+        for key, expected in MONITORING_PROTOCOL.items():
+            if type(monitoring[key]) is not int or monitoring[key] != expected:
+                raise ValueError(f"monitoring.{key}: fixed protocol requires {expected!r}")
+    else:
+        values.pop("monitoring", None)
     for section, fields in FIELDS.items():
         if not isinstance(values[section], dict) or set(values[section]) != fields:
             raise ValueError(f"{section}: required fields are {sorted(fields)}; unknown/missing keys rejected")
@@ -142,8 +163,7 @@ def validate_config(values):
     milestones = values["training"]["lr_milestones"]
     if not isinstance(milestones, list) or [number(x, "lr_milestones") for x in milestones] != [.5, .75]:
         raise ValueError("lr_milestones must be [0.5, 0.75]")
-    methods = {"clean": (0, None, False), "fgsm": (1, 8/255, False),
-               "rfgsm": (1, 10/255, True), "pgd7": (7, 2/255, True)}
+    methods = METHOD_CONTRACTS
     method = values["attack"]["method"]
     if not isinstance(method, str) or method not in methods:
         raise ValueError("attack.method must be clean, fgsm, rfgsm, or pgd7")
@@ -159,18 +179,27 @@ def validate_config(values):
 
 def with_method(config, method, batch_size=None, workers=None):
     """Derive diagnostics through the same validator used by YAML loading."""
-    contracts = {"clean": (0, None, False), "fgsm": (1, 8/255, False),
-                 "rfgsm": (1, 10/255, True), "pgd7": (7, 2/255, True)}
-    if method not in contracts:
+    if method not in METHOD_CONTRACTS:
         raise ValueError(f"Unsupported method: {method}")
     values = config.resolved()
-    steps, alpha, start = contracts[method]
+    steps, alpha, start = METHOD_CONTRACTS[method]
     values["attack"].update(method=method, steps=steps, alpha=alpha, random_start=start)
     if batch_size is not None:
         values["loader"]["batch_size"] = batch_size
     if workers is not None:
         values["loader"]["workers"] = workers
     return validate_config(values)
+
+
+def with_learning_rate(config, learning_rate):
+    values = config.resolved()
+    values["optimizer"]["learning_rate"] = learning_rate
+    return validate_config(values)
+
+
+def require_monitoring(config):
+    if config.monitoring is None:
+        raise ValueError("Week 3 commands require a preset with a monitoring section (configs/week3/*.yaml)")
 
 
 def require_clean(config):

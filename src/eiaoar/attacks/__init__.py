@@ -40,8 +40,21 @@ def attack_generator(device, training_seed):
     return torch.Generator(device=device).manual_seed((training_seed + 10000) % 2**32)
 
 
-def generate_attack(model, images, labels, config, generator=None):
-    """Construct an approximate inner maximizer; never update model weights."""
+def gradient_statistics(gradient):
+    """Per-step input-gradient diagnostics computed from an already available gradient."""
+    gradient = gradient.detach()
+    flat = (gradient.cpu() if gradient.device.type == "mps" else gradient).flatten(1).double()
+    return {"l1_mean": flat.abs().sum(1).mean().item(), "l2_mean": flat.norm(dim=1).mean().item(),
+            "linf_mean": flat.abs().amax(1).mean().item(),
+            "zero_fraction": (flat == 0).double().mean().item(),
+            "all_zero_images": int((flat == 0).all(1).sum().item())}
+
+
+def generate_attack(model, images, labels, config, generator=None, diagnostics=None):
+    """Construct an approximate inner maximizer; never update model weights.
+
+    Passing a list as ``diagnostics`` appends per-step gradient statistics; ordinary training passes None.
+    """
     if torch.is_inference_mode_enabled():
         raise RuntimeError("Input attacks cannot run inside torch.inference_mode(); use torch.no_grad() if needed")
     if images.dtype != torch.float32 or images.ndim != 4 or tuple(images.shape[1:]) != (3, 32, 32) or len(images) == 0:
@@ -72,6 +85,8 @@ def generate_attack(model, images, labels, config, generator=None):
             count += 1
             if not torch.isfinite(gradient).all():
                 raise ValueError("Nonfinite attack input gradient")
+            if diagnostics is not None:
+                diagnostics.append({"step": count, "loss": loss.item(), **gradient_statistics(gradient)})
             with torch.no_grad():
                 work = project(work + config.attack["alpha"] * gradient.sign(), original, epsilon).detach()
     maximum = (work - original).abs().max().item()
