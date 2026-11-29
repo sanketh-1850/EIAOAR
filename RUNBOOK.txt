@@ -1,0 +1,90 @@
+Effect of Inner Attack Optimization on Adversarial Robustness
+Reproduction and evidence audit
+
+Windows setup
+
+  python -m venv .venv
+  $projectPython = Join-Path $PWD '.venv\Scripts\python.exe'
+  & $projectPython -m pip install -r requirements.windows-cu126.lock.txt
+  & $projectPython -m pip install --no-build-isolation --no-deps -e '.[dev,analysis]'
+  & $projectPython -m pip check
+
+Use Python 3.12.10 and the pinned Windows CUDA 12.6 packages. The recorded
+scientific runs used PyTorch 2.14.1+cu126, torchvision 0.29.1+cu126,
+NumPy 2.3.5, and an NVIDIA GeForce RTX 4050 Laptop GPU. Use the original
+matching source and environment to resume a captured run. The audit uses
+saved CPU-readable checkpoints and requires neither a GPU nor CIFAR-10 files.
+
+Portable audit
+
+Extract EIAOAR_reproducibility.zip into an empty directory. From that
+directory, install the pinned dependencies from source, then run:
+
+  $root = $PWD.Path
+  Set-Location (Join-Path $root 'source')
+  python -m venv .venv
+  $projectPython = Join-Path $PWD '.venv\Scripts\python.exe'
+  & $projectPython -m pip install -r requirements.windows-cu126.lock.txt
+  & $projectPython -m pip install --no-build-isolation --no-deps -e '.[dev,analysis]'
+  .\scripts\run_week6.ps1 -AuditOnly -EvidenceDir (Join-Path $root 'evidence') -OutputDir (Join-Path $root 'audit')
+
+Check audit/summary.json and audit/audit.json. The audit reselects the
+validation-winning epochs, verifies checkpoint and provenance hashes, and
+rebuilds six result tables/screens and three figures. The archive's
+sha256.json lists the digest of every other entry. The original evaluator
+bytes and source hash inventories are under evidence/scoring_sources.
+Source under source/ includes the later figure-label adjustments and audit.
+The archive includes all selected weights and records needed to replay the
+analysis. Full training resume also requires the original run directories
+and optimizer checkpoints.
+
+Original training workflow
+
+Only the explicit acquisition command downloads data. Use the same
+data/cifar-10-batches-py source and seed 594 train/validation split for
+all methods. Verify the 45,000 training / 5,000 validation membership
+and preserve the official 10,000 image test namespace.
+
+  & $projectPython -m eiaoar prepare-data --config configs/week2.yaml --download
+  .\scripts\run_week2.ps1
+  .\scripts\run_week3.ps1 -BaselineCheckpoint <week2-best> -OutputDir <new-week3>
+  .\scripts\run_week4.ps1 -Week3RunDir <passed-week3> -OutputDir <new-week4>
+  .\scripts\run_week5.ps1 -Phase Train -Week4RunDir <passed-week4> -OutputDir <new-week5>
+
+Week 3 pilots use five epochs at each initial rate 0.01, 0.05 and 0.10.
+Use the passing pilot suite with small_cnn_v3 and the selected rates
+0.05 for clean and FGSM, 0.01 for random-start FGSM and PGD-7.
+For Week 3 pilot recovery, pass -ResumePilots <pilot-suite-directory>.
+For Week 4 recovery, repeat its command with the same arguments and -Resume.
+For Week 5 training recovery, repeat its Train command with -Resume.
+Resume relies on saved epoch checkpoints, seeds, manifests, and source.
+
+The final matrix uses 20 epochs and SGD momentum 0.9, with tenfold
+LR drops after epochs 10 and 15. The default L2 coefficient is 0.0005.
+Compare the four methods at seed 0 and default decay. Repeat both FGSM
+variants at seeds 1 and 2 with default decay. Use no-decay matched pairs
+for FGSM seeds 0, 1 and 2 and PGD-7 seed 0. The clean pick maximizes
+5,000-image validation accuracy. Adversarial picks maximize PGD-50 robust
+accuracy on 256 fixed validation images. Use the earlier epoch on ties.
+Monitor subset, PGD starts and companion attack seeds are 595, 596 and 597.
+
+Official scoring of a newly frozen campaign
+
+  .\scripts\run_week5.ps1 -Phase Evaluate -OutputDir <frozen-week5>
+
+This phase scores the official test split. Freeze all choices first.
+Use -Resume for interrupted scoring under the same evaluator. Use the
+Week 6 audit on the existing archive for a result check. It consumes only
+the saved official-test batch records and performs no test-set inference.
+The reported PGD-50 results use three restarts at epsilon 8/255 with
+alpha 2/255 and count only images that stay correct for every candidate.
+
+Full release checks
+
+  .\scripts\run_week6.ps1 -EvidenceDir <completed-week5> -Week4RunDir <passed-week4> -OutputDir <new-week6>
+
+Use a new output directory. The full release verifies the original study,
+runs pinned dependency, unit, integration and accelerator checks, and
+executes a bounded CPU FGSM smoke test on training and validation data.
+It builds the ZIP and replays the audit from a fresh extraction. The full
+release needs Git for the exact historical source snapshots.
