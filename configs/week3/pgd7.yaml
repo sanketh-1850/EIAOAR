@@ -10,7 +10,7 @@ randomness:
   seed: 0
   deterministic: true
 model:
-  name: small_cnn_v1
+  name: small_cnn_v3
   input_channels: 3
   classes: 10
 loader:

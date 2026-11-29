@@ -37,6 +37,27 @@ def test_weight_decay_once_bias_excluded(config):
     torch.testing.assert_close(model.bias, torch.full_like(model.bias, 3.), rtol=0, atol=0)
 
 
+def test_week3_initialization_preserves_layers_with_smaller_hidden_weights(config):
+    seed_everything(0)
+    original = build_model(config)
+    seed_everything(0)
+    updated = build_model(replace(config, model={**config.model, "name": "small_cnn_v2"}))
+    assert describe_model(updated)["parameter_count"] == 356810
+    assert describe_model(original)["layers"] == describe_model(updated)["layers"]
+    assert updated.architecture_id == "small_cnn_v2"
+    gain = nn.init.calculate_gain("relu")
+    torch.testing.assert_close(original.features[0].weight, updated.features[0].weight * gain)
+    torch.testing.assert_close(original.classifier[-1].weight, updated.classifier[-1].weight, rtol=0, atol=0)
+
+
+def test_week3_hidden_normalization_preserves_shape_and_parameter_count(config):
+    model = build_model(replace(config, model={**config.model, "name": "small_cnn_v3"}))
+    assert isinstance(model.classifier[2], nn.LayerNorm)
+    assert isinstance(model.classifier[3], nn.ReLU)
+    assert describe_model(model)["parameter_count"] == 356810
+    assert model(torch.rand(2, 3, 32, 32)).shape == (2, 10)
+
+
 def test_seeded_cpu_optimizer_diagnostic(config):
     config = replace(config, loader={**config.loader, "batch_size": 2})
     a, b = smoke(config), smoke(config)

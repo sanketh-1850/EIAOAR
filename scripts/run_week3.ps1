@@ -66,6 +66,11 @@ function Invoke-Stage {
     }
 }
 function Skip-Stage { param([string]$Name, [string]$Reason) $stages.Add([ordered]@{name=$Name; status='incomplete'; reason=$Reason}); Save-Stages }
+function Invoke-TestStage {
+    param([string]$Name, [string]$Marker, [string[]]$Extra = @())
+    $scratch = Join-Path $OutputDir "tmp_$Name"
+    Invoke-Stage -Name $Name -Arguments (@('-m', 'pytest', '-q', 'tests', '-m', $Marker, '--basetemp', $scratch, "--junitxml=$OutputDir\$Name.xml") + $Extra)
+}
 function Invoke-Eiaoar {
     param([string]$Name, [string]$Command, [string[]]$Extra = @())
     Invoke-Stage -Name $Name -Arguments (@('-m', 'eiaoar', $Command, '--output-dir', (Join-Path $OutputDir $Name)) + $Extra)
@@ -77,12 +82,13 @@ try {
     Invoke-Eiaoar -Name config -Command validate-config -Extra @('--config', $cleanConfig)
     Invoke-Stage -Name dependencies -Arguments @('-m', 'pip', 'check')
     Invoke-Eiaoar -Name environment -Command environment -Extra @('--config', $cleanConfig)
-    Invoke-Stage -Name unit_tests -Arguments @('-m', 'pytest', '-q', 'tests', '-m', 'not integration and not cuda', "--junitxml=$OutputDir\unit_tests.xml")
+    Invoke-TestStage -Name unit_tests -Marker 'not integration and not cuda'
     Invoke-Eiaoar -Name prepare_data -Command prepare-data -Extra @('--config', $cleanConfig)
     Invoke-Eiaoar -Name prepare_monitor -Command prepare-monitor -Extra @('--config', $cleanConfig)
-    Invoke-Stage -Name integration_tests -Arguments @('-m', 'pytest', '-q', 'tests', '-m', 'integration and not cuda', '--experiment-config', (Join-Path $repoRoot 'configs\week2.yaml'), "--junitxml=$OutputDir\integration_tests.xml")
+    $testConfig = @('--experiment-config', (Join-Path $repoRoot 'configs\week2.yaml'))
+    Invoke-TestStage -Name integration_tests -Marker 'integration and not cuda' -Extra $testConfig
     if ($SkipCuda) { Skip-Stage -Name accelerator_tests -Reason 'SkipCuda' }
-    else { Invoke-Stage -Name accelerator_tests -Arguments @('-m', 'pytest', '-q', 'tests', '-m', 'cuda', '--experiment-config', (Join-Path $repoRoot 'configs\week2.yaml'), "--junitxml=$OutputDir\cuda_tests.xml") }
+    else { Invoke-TestStage -Name accelerator_tests -Marker 'cuda' -Extra $testConfig }
     if ($BaselineCheckpoint) {
         Invoke-Eiaoar -Name evaluate_baseline_r1 -Command evaluate-pgd -Extra @('--config', $cleanConfig, '--checkpoint', $BaselineCheckpoint, '--device', $device, '--subset', 'monitor', '--restarts', '1', '--repeat-check')
         Invoke-Eiaoar -Name evaluate_baseline_r3 -Command evaluate-pgd -Extra @('--config', $cleanConfig, '--checkpoint', $BaselineCheckpoint, '--device', $device, '--subset', 'monitor', '--restarts', '3')

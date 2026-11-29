@@ -46,6 +46,17 @@ def test_selection_incomplete_without_valid_candidate():
     assert select_learning_rates(rows, 5)["pgd7"]["status"] == "incomplete"
 
 
+def test_constant_predictions_cannot_win_even_with_a_higher_score():
+    rows = full({("pgd7", .05): 25, ("pgd7", .1): 12})
+    pgd = [row for row in rows if row["method"] == "pgd7"]
+    pgd[1]["constant_prediction"] = True
+    selected = select_learning_rates(rows, 5)["pgd7"]
+    assert selected["learning_rate"] == .1 and selected["collapsed_candidates"] == [.05]
+    for row in pgd:
+        row["constant_prediction"] = True
+    assert select_learning_rates(rows, 5)["pgd7"]["status"] == "incomplete"
+
+
 def test_selected_config_roundtrip(tmp_path):
     target = tmp_path / "pgd7.yaml"
     write_selected_config(WEEK3 / "pgd7.yaml", .05, target)

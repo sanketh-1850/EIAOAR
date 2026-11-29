@@ -19,7 +19,7 @@ import yaml
 from torch.nn import functional as F
 
 from eiaoar.attacks import attack_generator, attack_mode, generate_attack
-from eiaoar.config import METHOD_CONTRACTS, load_config, require_monitoring, validate_config, with_method
+from eiaoar.config import METHOD_CONTRACTS, load_config, require_monitoring, validate_config, with_learning_rate, with_method
 from eiaoar.data import load_split
 from eiaoar.data.monitoring import deterministic_tensors, load_monitor, monitor_tensors
 from eiaoar.diagnostics import model_hash, tensor_hash
@@ -482,9 +482,11 @@ def select_learning_rates(outcomes, pilot_epochs):
     selections = {}
     for method in METHODS:
         rows = [o for o in outcomes if o["method"] == method]
-        valid = [o for o in rows if o["status"] == "completed"]
+        collapsed = [o["learning_rate"] for o in rows if o.get("constant_prediction")]
+        valid = [o for o in rows if o["status"] == "completed" and not o.get("constant_prediction")]
         if not valid:
-            selections[method] = {"status": "incomplete", "reason": "no completed valid candidate", "candidates": rows}
+            selections[method] = {"status": "incomplete", "reason": "no completed nonconstant candidate",
+                                  "collapsed_candidates": collapsed, "candidates": rows}
             continue
         best = max(valid, key=lambda o: (o["score"], -o["learning_rate"]))
         ties = [o["learning_rate"] for o in valid if o["score"] == best["score"]]
@@ -495,7 +497,8 @@ def select_learning_rates(outcomes, pilot_epochs):
             "uninformative": all(o["score"] == 0 for o in valid),
             "note": ("All candidate scores are zero: the pilot is uninformative and the declared tie rule picked the "
                      "smallest LR; this is not evidence of optimality") if all(o["score"] == 0 for o in valid) else None,
-            "invalid_candidates": [o["learning_rate"] for o in rows if o["status"] == "invalid"]}
+            "invalid_candidates": [o["learning_rate"] for o in rows if o["status"] == "invalid"],
+            "collapsed_candidates": collapsed}
     return selections
 
 
@@ -513,6 +516,13 @@ def write_selected_config(preset_path, learning_rate, target):
     return digest(loaded.resolved())
 
 
+def monitor_prediction_counts(model, images, batch_size):
+    device = next(model.parameters()).device
+    with attack_mode(model), torch.no_grad():
+        predictions = torch.cat([model(batch.to(device)).argmax(1).cpu() for batch in images.split(batch_size)])
+    return predictions.bincount(minlength=10).tolist()
+
+
 def pilot_lrs(config_dir, requested_device, output, pilot_epochs=5, resume_suite=False):
     device = resolve_device(requested_device)
     paths, configs = preset_paths(config_dir)
@@ -522,6 +532,8 @@ def pilot_lrs(config_dir, requested_device, output, pilot_epochs=5, resume_suite
             "planned_epochs": configs["clean"].training["epochs"], "l2": configs["clean"].optimizer["l2"],
             "selection": {"clean": "highest full clean-validation correct count at the final pilot epoch",
                           "adversarial": "highest fixed-subset PGD-50 robust correct count at the final pilot epoch",
+                          "eligibility": "Finite completed candidates must predict at least two classes on the fixed "
+                                         "256-image validation subset at the final pilot epoch",
                           "ties": "smaller initial learning rate",
                           "criteria_difference": "The clean baseline is selected on 5,000-image clean validation "
                                                  "accuracy while adversarial methods use 256-image PGD-50 robust "
@@ -535,6 +547,10 @@ def pilot_lrs(config_dir, requested_device, output, pilot_epochs=5, resume_suite
             raise ValueError("Pilot suite plan differs from the stored suite (presets, epochs or device changed)")
     else:
         write_json(suite_file, {"plan": plan, "status": "running"})
+    config = configs["clean"]
+    split = load_split(config)
+    monitor = load_monitor(config, create=True)
+    images, _, _ = monitor_tensors(config, monitor)
     outcomes = []
     for method in METHODS:
         for lr in CANDIDATE_LRS:
@@ -558,7 +574,12 @@ def pilot_lrs(config_dir, requested_device, output, pilot_epochs=5, resume_suite
                     state = candidate_state(directory, pilot_epochs)
             outcome = {"method": method, "learning_rate": lr, "candidate": name, "status": state, "directory": str(directory)}
             if state == "completed":
-                payload = load_payload(directory / "checkpoint_last.pt")
+                model, payload, trained = load_for_evaluation(directory / "checkpoint_last.pt", split["hash"])
+                expected = with_learning_rate(configs[method], lr)
+                if trained.resolved() != expected.resolved() or payload["monitor_hash"] != monitor["hash"]:
+                    raise ValueError(f"{name}: checkpoint configuration or monitoring subset does not match the pilot")
+                counts = monitor_prediction_counts(model.to(device), images, config.monitoring["batch_size"])
+                del model
                 last = payload["history"][-1]
                 metric = "validation_correct" if method == "clean" else "monitor_robust_correct"
                 outcome.update(metric=metric, score=last[metric],
@@ -566,6 +587,7 @@ def pilot_lrs(config_dir, requested_device, output, pilot_epochs=5, resume_suite
                                epoch=last["epoch"], validation_accuracy=last["validation_accuracy"],
                                monitor_robust_accuracy=last["monitor_robust_accuracy"],
                                monitor_clean_correct=last["monitor_clean_correct"],
+                               monitor_prediction_counts=counts, constant_prediction=max(counts) == len(images),
                                train_cross_entropy=last["train_cross_entropy"],
                                learning_rates_used=[r["learning_rate"] for r in payload["history"]],
                                best_epoch=payload["best"]["epoch"], run_id=payload["run_id"],

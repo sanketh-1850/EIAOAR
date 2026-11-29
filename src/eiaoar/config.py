@@ -129,7 +129,7 @@ def validate_config(values):
         raise ValueError("attack.random_start: expected boolean")
     for section, key, expected in [
         ("data", "name", "CIFAR-10"), ("data", "validation_size", 5000),
-        ("model", "name", "small_cnn_v1"), ("model", "input_channels", 3), ("model", "classes", 10),
+        ("model", "input_channels", 3), ("model", "classes", 10),
         ("pixels", "crop_padding", 4), ("pixels", "dtype", "float32"),
         ("attack", "norm", "linf"), ("optimizer", "name", "sgd"),
         ("loader", "train_shuffle", True), ("loader", "validation_shuffle", False),
@@ -138,6 +138,8 @@ def validate_config(values):
         ("evaluation", "test_restarts", 3),
     ]:
         equal(section, key, expected)
+    if values["model"]["name"] not in ("small_cnn_v1", "small_cnn_v2", "small_cnn_v3"):
+        raise ValueError("model.name must be small_cnn_v1, small_cnn_v2, or small_cnn_v3")
     if values["data"]["image_shape"] != [3, 32, 32] or any(type(x) is not int for x in values["data"]["image_shape"]):
         raise ValueError("data.image_shape must be [3, 32, 32]")
     if not isinstance(values["data"]["root"], str) or not values["data"]["root"].strip():

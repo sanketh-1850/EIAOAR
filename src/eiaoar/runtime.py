@@ -9,6 +9,7 @@ import os
 import random
 import subprocess
 import sys
+import time
 import uuid
 
 from eiaoar.config import PROJECT_ROOT
@@ -27,7 +28,15 @@ def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    for delay in (.05, .1, .2, .4, None):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as error:
+            # A transient Windows file lock can block an otherwise valid atomic replacement.
+            if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def new_output(command):
