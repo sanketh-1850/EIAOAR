@@ -28,6 +28,11 @@ def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    replace_file(temporary, path)
+
+
+def replace_file(temporary, path):
+    """Publish a complete file atomically, including during transient Windows file locks."""
     for delay in (.05, .1, .2, .4, None):
         try:
             temporary.replace(path)

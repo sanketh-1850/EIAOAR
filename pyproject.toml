@@ -11,6 +11,7 @@ dependencies = ["torch==2.14.1", "torchvision==0.29.1", "numpy==2.3.5", "PyYAML=
 
 [project.optional-dependencies]
 dev = ["pytest==8.4.2"]
+analysis = ["matplotlib==3.10.8"]
 
 [project.scripts]
 eiaoar = "eiaoar.cli:main"

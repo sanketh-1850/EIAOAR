@@ -7,6 +7,7 @@ from it and rebuilt after every commit, so an interrupted write never duplicates
 from datetime import datetime, timezone
 from pathlib import Path
 import csv
+import filecmp
 import json
 import random
 import shutil
@@ -17,6 +18,7 @@ import numpy as np
 import torch
 
 from eiaoar.attacks import attack_generator
+from eiaoar.analysis.reference_gap import measure_reference_gap
 from eiaoar.config import require_monitoring, validate_config
 from eiaoar.data import IndexedImages, load_split, make_loader
 from eiaoar.data.monitoring import load_monitor, monitor_tensors, validation_loader
@@ -24,7 +26,7 @@ from eiaoar.diagnostics import model_hash
 from eiaoar.evaluation import validate_loader
 from eiaoar.evaluation.pgd import PGDSettings, batched, evaluate_pgd
 from eiaoar.models import build_model, describe_model
-from eiaoar.runtime import (digest, peak_memory, provenance, reset_peak_memory, resolve_device,
+from eiaoar.runtime import (digest, peak_memory, provenance, replace_file, reset_peak_memory, resolve_device,
                             seed_everything, synchronize, write_json)
 from eiaoar.training import NonfiniteTrainingError, make_optimizer, make_scheduler, train_step
 from eiaoar.training.baseline import save_checkpoint
@@ -44,6 +46,10 @@ COST_FIELDS = ["run_id", "attempt_id", "epoch", "device", "train_examples", "opt
                "train_loader_and_overhead_seconds", "train_seconds", "validation_examples", "validation_seconds",
                "monitor_examples", "monitor_input_gradient_calls", "monitoring_seconds", "checkpoint_logging_seconds",
                "epoch_wall_seconds", "peak_allocated_bytes", "peak_reserved_bytes"]
+EXPERIMENT_EPOCH_FIELDS = EPOCH_FIELDS + ["monitor_training_attack_correct", "reference_loss_gap_mean",
+                                         "reference_loss_gap_median", "reference_loss_gap_p10",
+                                         "reference_loss_gap_p90", "reference_loss_gap_negative_count"]
+EXPERIMENT_COST_FIELDS = COST_FIELDS + ["monitor_training_attack_input_gradient_calls", "monitor_training_attack_seconds"]
 
 
 def selection_metric(method):
@@ -152,7 +158,7 @@ def write_csv_atomic(path, fields, rows):
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    temporary.replace(path)
+    replace_file(temporary, path)
 
 
 def read_cost_ledger(output):
@@ -168,46 +174,75 @@ def read_cost_ledger(output):
     return rows
 
 
-def append_cost(output, record):
+def append_cost(output, record, fields=COST_FIELDS):
     with (Path(output) / "costs.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
         handle.flush()
-    write_csv_atomic(Path(output) / "costs.csv", COST_FIELDS, read_cost_ledger(output))
+    write_csv_atomic(Path(output) / "costs.csv", fields, read_cost_ledger(output))
+
+
+def archive_path(output, epoch):
+    return Path(output) / "checkpoints" / f"epoch_{epoch:03d}.pt"
+
+
+def epoch_cost_path(output, epoch):
+    return Path(output) / "epoch_costs" / f"epoch_{epoch:03d}.json"
+
+
+def copy_checkpoint(source, target):
+    temporary = target.with_suffix(".pt.tmp")
+    shutil.copyfile(source, temporary)
+    replace_file(temporary, target)
 
 
 def recover_directory(output, payload, attempt_id):
     """Preserve orphaned partial artifacts, repair best checkpoint, and flag interrupted attempts."""
     output = Path(output)
     completed = payload["completed_epoch"]
+    experiment = payload["purpose"] == "experiment"
     orphan_dir = output / "orphaned" / attempt_id
     moved = []
 
     def orphan(path):
-        orphan_dir.mkdir(parents=True, exist_ok=True)
-        target = orphan_dir / path.name
+        target = orphan_dir / (path.relative_to(output) if experiment else path.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(target))
         moved.append(str(target.relative_to(output)))
 
-    for path in sorted((output / "monitoring").glob("epoch_*.json")):
-        if int(path.stem.split("_")[1]) > completed:
+    folders = [output / "monitoring"]
+    if experiment:
+        folders += [output / "checkpoints", output / "epoch_costs"]
+    for folder in folders:
+        for path in sorted(folder.glob("epoch_*")):
+            if path.suffix in (".json", ".pt") and int(path.stem.split("_")[1]) > completed:
+                orphan(path)
+    for folder in [output, *folders, output / "attempts"]:
+        for path in folder.glob("*.tmp"):
             orphan(path)
-    for path in list(output.glob("*.tmp")) + list((output / "monitoring").glob("*.tmp")):
-        orphan(path)
     best_path = output / "checkpoint_best.pt"
     best_epoch = payload["best"]["epoch"]
-    best_ok = best_path.exists() and load_payload(best_path).get("completed_epoch") == best_epoch
-    if not best_ok:
+    if experiment:
+        best_archive = archive_path(output, best_epoch)
+        if not best_path.exists() or not filecmp.cmp(best_archive, best_path, shallow=False):
+            if best_path.exists():
+                orphan(best_path)
+            copy_checkpoint(best_archive, best_path)
+        ledger = [json.loads(epoch_cost_path(output, epoch).read_text(encoding="utf-8"))
+                  for epoch in range(1, completed + 1)]
+    elif not best_path.exists() or load_payload(best_path).get("completed_epoch") != best_epoch:
         if best_epoch == completed:
             if best_path.exists():
                 orphan(best_path)
-            shutil.copyfile(output / "checkpoint_last.pt", best_path)
+            copy_checkpoint(output / "checkpoint_last.pt", best_path)
         else:
             raise ValueError("Best checkpoint is inconsistent with the committed history and cannot be rebuilt")
-    write_csv_atomic(output / "epochs.csv", EPOCH_FIELDS, payload["history"])
-    # Remove ledger rows for epochs that were never committed (a crash between ledger and checkpoint).
-    ledger = [row for row in read_cost_ledger(output) if row["epoch"] <= completed or row["attempt_id"] == attempt_id]
-    (output / "costs.jsonl").write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in ledger), encoding="utf-8")
-    write_csv_atomic(output / "costs.csv", COST_FIELDS, ledger)
+    write_csv_atomic(output / "epochs.csv", EXPERIMENT_EPOCH_FIELDS if experiment else EPOCH_FIELDS, payload["history"])
+    if not experiment:
+        ledger = [row for row in read_cost_ledger(output) if row["epoch"] <= completed]
+    temporary = output / "costs.jsonl.tmp"
+    temporary.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in ledger), encoding="utf-8")
+    replace_file(temporary, output / "costs.jsonl")
+    write_csv_atomic(output / "costs.csv", EXPERIMENT_COST_FIELDS if experiment else COST_FIELDS, ledger)
     interrupted = []
     for path in sorted((output / "attempts").glob("*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -240,6 +275,12 @@ def run_monitored(model, optimizer, scheduler, loaders, monitor, config, output,
     output = Path(output)
     (output / "monitoring").mkdir(parents=True, exist_ok=True)
     (output / "attempts").mkdir(parents=True, exist_ok=True)
+    experiment = run["purpose"] == "experiment"
+    if experiment:
+        (output / "checkpoints").mkdir(exist_ok=True)
+        (output / "epoch_costs").mkdir(exist_ok=True)
+    epoch_fields = EXPERIMENT_EPOCH_FIELDS if experiment else EPOCH_FIELDS
+    cost_fields = EXPERIMENT_COST_FIELDS if experiment else COST_FIELDS
     device = next(model.parameters()).device
     method = config.attack["method"]
     metric = selection_metric(method)
@@ -302,6 +343,8 @@ def run_monitored(model, optimizer, scheduler, loaders, monitor, config, output,
             global_step += totals["updates"]
             validation, validation_seconds, monitored, monitoring_seconds = measure(
                 model, loaders, monitor, config, settings, run["validation_ids"], device)
+            if experiment:
+                training_attack_seconds = measure_reference_gap(model, monitor, monitored, config)
             logging_started = time.perf_counter()
             artifact = f"monitoring/epoch_{epoch:03d}.json"
             write_json(output / artifact, monitored)
@@ -328,6 +371,10 @@ def run_monitored(model, optimizer, scheduler, loaders, monitor, config, output,
                       "monitor_input_gradient_calls": summary["input_gradient_calls"],
                       "selection_metric": metric, "selection_score": score, "is_best": improved,
                       "monitor_artifact": artifact, "monitor_artifact_hash": digest(monitored["images"])}
+            if experiment:
+                attack_monitor = monitored["training_attack"]
+                record["monitor_training_attack_correct"] = attack_monitor.get("correct")
+                record.update({f"reference_loss_gap_{k}": v for k, v in attack_monitor.get("gap", {}).items()})
             history.append(record)
             payload = {"format_version": CHECKPOINT_FORMAT, "exact_resume_supported": True,
                        "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(),
@@ -341,12 +388,13 @@ def run_monitored(model, optimizer, scheduler, loaders, monitor, config, output,
                        "rng": capture_rng(attack_gen, loaders), "history": history,
                        "architecture": describe_model(model), "model_hash": model_hash(model),
                        "validation": validation, "monitor_summary": summary, "provenance": context}
-            save_checkpoint(output / "checkpoint_last.pt", payload)
-            if improved:
-                save_checkpoint(output / "checkpoint_best.pt", payload)
-            write_csv_atomic(output / "epochs.csv", EPOCH_FIELDS, history)
-            write_json(output / "progress.json", {"status": "in_progress", "completed_epochs": epoch,
-                                                  "stop_epoch": run["stop_epoch"], "best": best, "global_step": global_step})
+            if experiment:
+                archived = archive_path(output, epoch)
+                save_checkpoint(archived, payload)
+            else:
+                save_checkpoint(output / "checkpoint_last.pt", payload)
+                if improved:
+                    save_checkpoint(output / "checkpoint_best.pt", payload)
             checkpoint_seconds = time.perf_counter() - logging_started
             cost = {"run_id": context["run_id"], "attempt_id": attempt_id, "epoch": epoch, "device": str(device),
                     "train_examples": n, "optimizer_updates": totals["updates"],
@@ -358,7 +406,21 @@ def run_monitored(model, optimizer, scheduler, loaders, monitor, config, output,
                     "monitor_input_gradient_calls": summary["input_gradient_calls"], "monitoring_seconds": monitoring_seconds,
                     "checkpoint_logging_seconds": checkpoint_seconds,
                     "epoch_wall_seconds": time.perf_counter() - epoch_started, **memory}
-            append_cost(output, cost)
+            if experiment:
+                cost.update(monitor_training_attack_input_gradient_calls=attack_monitor["input_gradient_calls"],
+                            monitor_training_attack_seconds=training_attack_seconds)
+                # Commit only once the archive, per-image diagnostics and epoch cost all exist.
+                write_json(epoch_cost_path(output, epoch), cost)
+                copy_checkpoint(archived, output / "checkpoint_last.pt")
+                if improved:
+                    copy_checkpoint(archived, output / "checkpoint_best.pt")
+            write_csv_atomic(output / "epochs.csv", epoch_fields, history)
+            write_json(output / "progress.json", {"status": "in_progress", "completed_epochs": epoch,
+                                                  "stop_epoch": run["stop_epoch"], "best": best, "global_step": global_step})
+            if not experiment:
+                cost.update(checkpoint_logging_seconds=time.perf_counter() - logging_started,
+                            epoch_wall_seconds=time.perf_counter() - epoch_started)
+            append_cost(output, cost, cost_fields)
             attempt.update(completed_batches=None, last_committed_epoch=epoch)
             write_json(attempt_path, attempt)
             print(f"[{method} lr={config.optimizer['learning_rate']:g}] epoch {epoch}/{run['stop_epoch']} "

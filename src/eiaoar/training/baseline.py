@@ -13,7 +13,7 @@ from eiaoar.data import development_loaders, load_split
 from eiaoar.diagnostics import model_hash
 from eiaoar.evaluation import validate_loader
 from eiaoar.models import build_model, describe_model
-from eiaoar.runtime import digest, provenance, resolve_device, seed_everything, write_json
+from eiaoar.runtime import digest, provenance, replace_file, resolve_device, seed_everything, write_json
 from eiaoar.training import make_optimizer, make_scheduler, train_step
 
 
@@ -21,7 +21,7 @@ def save_checkpoint(path, payload):
     path = Path(path)
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, temporary)
-    temporary.replace(path)
+    replace_file(temporary, path)
 
 
 def load_checkpoint(path, config):
