@@ -8,10 +8,10 @@ DROP_SCREEN = {"max_epoch_interval": 3, "min_pgd50_drop_pp": 10, "max_clean_or_f
 METHOD_NAMES = {"clean": "Clean", "fgsm": "FGSM", "rfgsm": "Random-start FGSM", "pgd7": "PGD-7"}
 
 
-def screen_fgsm(history):
+def screen_fgsm(history, companion="fgsm"):
     flags = []
     keys = {"pgd50": "monitor_robust_correct", "clean": "monitor_clean_correct",
-            "fgsm": "monitor_training_attack_correct"}
+            companion: "monitor_training_attack_correct"}
     for index, before in enumerate(history):
         for after in history[index + 1:index + 1 + DROP_SCREEN["max_epoch_interval"]]:
             n = before["monitor_samples"]
@@ -19,7 +19,7 @@ def screen_fgsm(history):
                 raise ValueError("Drop screening requires the same monitoring denominator at each epoch")
             drops = {name: 100 * (before[key] - after[key]) for name, key in keys.items()}
             if (drops["pgd50"] >= DROP_SCREEN["min_pgd50_drop_pp"] * n
-                    and min(drops["clean"], drops["fgsm"]) <= DROP_SCREEN["max_clean_or_fgsm_drop_pp"] * n):
+                    and min(drops["clean"], drops[companion]) <= DROP_SCREEN["max_clean_or_fgsm_drop_pp"] * n):
                 flags.append({
                     "before_epoch": before["epoch"], "after_epoch": after["epoch"], "sample_count": n,
                     "drop_pp": {name: value / n for name, value in drops.items()},

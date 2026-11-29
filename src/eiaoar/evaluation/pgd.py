@@ -85,27 +85,27 @@ def pgd_batch(model, images, labels, source_ids, settings, keep_examples=False, 
         with torch.no_grad():
             clean_logits = model(original)
             clean_ce = F.cross_entropy(clean_logits, labels, reduction="none")
-        if not torch.isfinite(clean_logits).all():
+        if not torch.isfinite(clean_logits).all() or not torch.isfinite(clean_ce).all():
             raise ValueError("Nonfinite clean logits during PGD evaluation")
         clean_correct = clean_logits.argmax(1) == labels
-        robust = clean_correct.clone()
         max_ce = clean_ce.clone()
         max_example = original.clone()
-        final_ce, final_correct = [], []
+        final_ce, final_correct, restart_outcomes = [], [], []
         # Index of first failing candidate per image: -1 clean failure, k = restart*(steps+1)+step, else None.
         first_failure = torch.where(clean_correct, torch.full_like(labels, -2), torch.full_like(labels, -1))
 
         def score(candidate, logits, ce, index):
-            nonlocal robust, max_ce, max_example, first_failure
+            nonlocal restart_survived, max_ce, max_example, first_failure
             wrong = logits.argmax(1) != labels
             first_failure = torch.where((first_failure == -2) & wrong, torch.full_like(first_failure, index), first_failure)
-            robust = robust & ~wrong
+            restart_survived = restart_survived & ~wrong
             better = ce > max_ce
             max_ce = torch.where(better, ce, max_ce)
             max_example = torch.where(better[:, None, None, None], candidate, max_example)
 
         with torch.enable_grad():
             for restart in range(settings.restarts):
+                restart_survived = torch.ones_like(clean_correct)
                 noise = start_noise(source_ids, restart, settings.start_seed, epsilon).to(device)
                 work = project(original + noise, original, epsilon).detach()
                 base = restart * (settings.steps + 1)
@@ -129,20 +129,24 @@ def pgd_batch(model, images, labels, source_ids, settings, keep_examples=False, 
                 with torch.no_grad():
                     logits = model(work)
                     ce = F.cross_entropy(logits, labels, reduction="none")
-                    if not torch.isfinite(logits).all():
+                    if not torch.isfinite(logits).all() or not torch.isfinite(ce).all():
                         raise ValueError("Nonfinite PGD-50 final logits")
                     score(work, logits, ce, base + settings.steps)
                     final_ce.append(ce)
                     final_correct.append(logits.argmax(1) == labels)
+                    restart_outcomes.append(restart_survived)
                 maximum = (work - original).abs().max().item()
                 if maximum > epsilon + 1e-6 or work.min() < 0 or work.max() > 1 or not torch.isfinite(work).all():
                     raise ValueError("PGD-50 violated the pixel-space threat model")
         with torch.no_grad():
             max_loss_correct = model(max_example).argmax(1) == labels
     synchronize(device)
+    survived = torch.stack(restart_outcomes)
+    robust = clean_correct & survived.all(dim=0)
     result = {"clean_correct": clean_correct.cpu(), "clean_ce": clean_ce.cpu(), "robust_correct": robust.cpu(),
               "max_ce": max_ce.cpu(), "max_loss_example_correct": (clean_correct & max_loss_correct).cpu(),
               "final_ce": torch.stack(final_ce).cpu(), "final_correct": torch.stack(final_correct).cpu(),
+              "restart_survived": survived.cpu(),
               "first_failure": first_failure.cpu(), "input_gradient_calls": gradient_calls,
               "max_linf": (max_example - original).abs().max().item()}
     if keep_examples:
